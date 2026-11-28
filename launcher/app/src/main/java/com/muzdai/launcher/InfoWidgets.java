@@ -154,6 +154,87 @@ final class InfoWidgets {
         return raw.replace("\n", "      \u2022      ");
     }
 
+    /**
+     * What Home knows, for the voice assistant's answers (VoiceAi.reply): a week's weather fetched now for the city in
+     * settings (the cached one when offline), the National Bank of Georgia's rates to the lari, and the latest
+     * headlines. Blocking: off the main thread.
+     */
+    static String factsForAnswers(Context ctx) {
+        SharedPreferences p = prefs(ctx);
+        StringBuilder out = new StringBuilder();
+        String city = p.getString(KEY_CITY, "");
+        if (p.contains(KEY_LAT)) {
+            String json = null;
+            try {
+                json = get(String.format(Locale.ROOT, "https://api.open-meteo.com/v1/forecast?latitude=%.4f"
+                                + "&longitude=%.4f&current=temperature_2m,weather_code"
+                                + "&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max"
+                                + "&forecast_days=7&timezone=auto",
+                        p.getFloat(KEY_LAT, 0), p.getFloat(KEY_LON, 0)));
+            } catch (Exception e) {
+                json = p.getString(KEY_WEATHER_JSON, null);
+            }
+            String weather = weatherFacts(json, city);
+            if (weather != null) out.append(weather);
+        }
+        String rates = ratesFacts(p.getString(KEY_RATES_JSON, null));
+        if (rates != null) out.append(rates);
+        String news = p.getString(KEY_NEWS, null);
+        if (news != null && !news.isEmpty() && p.getString(KEY_NEWS_FOR, "").endsWith(NEWS_SOURCE)) {
+            out.append("Последние заголовки новостей:\n");
+            for (String t : news.split("\n")) if (!t.trim().isEmpty()) out.append("- ").append(t.trim()).append('\n');
+        }
+        return out.toString();
+    }
+
+    /** Open-Meteo's answer as lines: now, then each day with its sky, temperatures and chance of rain. */
+    static String weatherFacts(String json, String city) {
+        if (json == null) return null;
+        try {
+            JSONObject o = new JSONObject(json);
+            StringBuilder b = new StringBuilder("Погода" + (city.isEmpty() ? "" : " в городе " + city) + " (Open-Meteo):\n");
+            JSONObject now = o.optJSONObject("current");
+            if (now != null) {
+                b.append("- сейчас ").append(Math.round(now.optDouble("temperature_2m"))).append("°, ")
+                        .append(ScreenAnswers.sky(now.optInt("weather_code"))).append('\n');
+            }
+            JSONObject d = o.optJSONObject("daily");
+            JSONArray days = d == null ? null : d.optJSONArray("time");
+            for (int i = 0; days != null && i < days.length(); i++) {
+                java.time.LocalDate date = java.time.LocalDate.parse(days.optString(i));
+                b.append("- ").append(java.time.format.DateTimeFormatter.ofPattern("EEEE d MMMM", new Locale("ru"))
+                                .format(date)).append(": ")
+                        .append(ScreenAnswers.sky(d.optJSONArray("weather_code").optInt(i))).append(", от ")
+                        .append(Math.round(d.optJSONArray("temperature_2m_min").optDouble(i))).append("° до ")
+                        .append(Math.round(d.optJSONArray("temperature_2m_max").optDouble(i))).append('°');
+                JSONArray rain = d.optJSONArray("precipitation_probability_max");
+                if (rain != null && !rain.isNull(i)) b.append(", вероятность осадков ").append(rain.optInt(i)).append('%');
+                b.append('\n');
+            }
+            return b.toString();
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /** The bank's rates as "1 USD = 2.5927 лари" lines (every currency it lists). */
+    static String ratesFacts(String json) {
+        if (json == null) return null;
+        try {
+            JSONArray a = new JSONArray(json);
+            StringBuilder b = new StringBuilder("Официальные курсы Национального банка Грузии к лари:\n");
+            for (int i = 0; i < a.length(); i++) {
+                JSONObject r = a.optJSONObject(i);
+                if (r == null) continue;
+                b.append("- ").append(r.optInt("quantity", 1)).append(' ').append(r.optString("code")).append(" = ")
+                        .append(r.optString("rate")).append(" лари\n");
+            }
+            return b.toString();
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
     static String range(Context ctx) {
         String r = prefs(ctx).getString(KEY_RANGE, DEFAULT_RANGE);
         for (String known : RANGES) if (known.equals(r)) return r;

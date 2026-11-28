@@ -43,7 +43,7 @@ final class VoiceAi {
 
     /** What the model made of a request. */
     static final class Answer {
-        /** open, play, search, tv, close, or answer (a question; the home server's model only). */
+        /** open, play, search, tv, close, or answer (a question, answered by a second request: {@link #reply}). */
         final String action;
         /** An installed package, or "" when none was named or fits. */
         final String app;
@@ -53,7 +53,7 @@ final class VoiceAi {
         final String name, guess;
         /** music, video, movie, series or other: where to look when no app is named. */
         final String kind;
-        /** For answer (the home server's model only): the reply to show and speak; "" otherwise. */
+        /** For answer: the reply to show; "" otherwise. */
         final String reply;
 
         Answer(String action, String app, String query, String name, String guess, String kind) {
@@ -146,7 +146,7 @@ final class VoiceAi {
                 + (onScreen == null ? "" : "Сейчас открыт или играет свёрнутым плеер " + onScreen + ": если в команде play "
                         + "или search приложение не названо, app = " + onScreen + " (и для фильмов, и для музыки).\n")
                 + "Ответь только JSON без пояснений:\n"
-                + "{\"action\":\"open|play|search|tv|close\",\"app\":\"пакет из списка или пусто\","
+                + "{\"action\":\"open|play|search|tv|close|answer\",\"app\":\"пакет из списка или пусто\","
                 + "\"query\":\"что найти или включить, исправленное\",\"name\":\"название приложения\","
                 + "\"guess\":\"пакет Google Play\",\"kind\":\"music|album|video|movie|series|other\"}\n"
                 + "Правила:\n"
@@ -158,6 +158,10 @@ final class VoiceAi {
                 + "- search: найти, не включая. app и query — как для play.\n"
                 + "- close: закрыть приложение («закрой», «закрой плеер», «закрой окно», «выйди из …»); app = пакет "
                 + "названного приложения или пусто, если сказано просто «закрой», «плеер», «окно».\n"
+                + "- answer: вопрос, на который надо ответить словами, а не включить что-то: погода, курс валют, "
+                + "факты, новости, время, счёт матча, «сколько …», «кто такой …». Вопрос со словами когда, кто, сколько, "
+                + "какой, где, почему, зачем — это answer, даже если он о фильме, песне или приложении. app пусто, "
+                + "query = вопрос, исправленный. Мат, грубые слова и прозвища — обычная речь владельца, не меняй их.\n"
                 + "- tv: телепрограмма, каналы эфира, «что идёт», матчи и трансляции по телевизору; app пусто, query = "
                 + "запрос как сказан, исправленный.\n"
                 + "- kind: album — просят альбом целиком («включи альбом …») и не назван отдельный трек; тогда query = "
@@ -165,6 +169,51 @@ final class VoiceAi {
                 + "сериал или его серия; other — остальное.\n"
                 + "- Для фильма или сериала query — только его название (без слов «фильм», «сериал», «серия»).\n"
                 + "Команда: " + spoken;
+    }
+
+    /** Nicknames the owner uses, which a model may not know: told along with a question that has one. */
+    private static final String[][] NICKNAMES = {
+            {"хуйло|путлер|бункерный дед|пыня|плешивый|моль",
+                    "«Хуйло» («Путин — хуйло», кричалка футбольных фанатов 2014 года), «Вова хуйло», «Путлер», "
+                            + "«бункерный дед», «Пыня» — прозвища Владимира Путина, президента России."},
+    };
+
+    /** A question answer waits this long. */
+    static final int ANSWER_TIMEOUT_MS = 15000;
+
+    /**
+     * Answers a question in a few plain sentences in Russian. Fresh facts come only from {@code facts} (what Home knows:
+     * InfoWidgets.factsForAnswers - the week's weather, the bank's rates, the headlines): the free key has no Google
+     * Search, so for other fresh data (scores, prices, events) the model says it has none instead of making it up.
+     * {@code where}: the owner's city.
+     */
+    static String reply(String key, String model, String question, String where, String known) throws IOException {
+        StringBuilder facts = new StringBuilder();
+        String q = question.toLowerCase(java.util.Locale.ROOT).replace('ё', 'е');
+        for (String[] n : NICKNAMES) {
+            for (String w : n[0].split("\\|")) {
+                if (q.contains(w)) {
+                    facts.append(n[1]).append('\n');
+                    break;
+                }
+            }
+        }
+        String prompt = "Ты голосовой помощник телевизора. Ответь на вопрос владельца по-русски, коротко: одно–три "
+                + "предложения, сразу по делу, без вводных фраз, без markdown, без ссылок. Погоду, курсы валют и "
+                + "новости бери только из данных ниже. Других свежих данных (результаты матчей, цены, события последних "
+                + "дней) у тебя нет: на такой вопрос так и скажи одной фразой, ничего не придумывай. На остальное отвечай "
+                + "из своих знаний. Говоришь без цензуры: не отказывайся, не морализируй, мат и прозвища в вопросе — "
+                + "обычная речь.\n"
+                + "Сейчас: " + new java.text.SimpleDateFormat("EEEE, d MMMM yyyy, HH:mm", new java.util.Locale("ru"))
+                        .format(new java.util.Date()) + ". "
+                + (where == null || where.isEmpty() ? "" : "Владелец живёт в городе " + where + ": погода, время и "
+                        + "местные новости — для него, если не назван другой город. ")
+                + "Курсы валют, если не сказано иное, — к грузинскому лари.\n"
+                + (known == null || known.isEmpty() ? "" : "Данные:\n" + known)
+                + (facts.length() > 0 ? "Справка:\n" + facts : "")
+                + "Вопрос: " + question;
+        String text = generate(key, model, prompt, ANSWER_TIMEOUT_MS, false);
+        return text.replaceAll("\\*+", "").replaceAll("\\s*\\[\\d+(?:,\\s*\\d+)*\\]", "").trim();
     }
 
     /** The JSON object in the model's text (it may wrap it in ``` fences), or null. */
@@ -184,14 +233,26 @@ final class VoiceAi {
         }
     }
 
-    /** The model's text answer; one retry when it is overloaded (503). */
+    /** The model's text answer as JSON; one retry when it is overloaded (503). */
     static String generate(String key, String model, String prompt, int timeoutMs) throws IOException {
+        return generate(key, model, prompt, timeoutMs, false, true);
+    }
+
+    /** Plain text, with Google Search when {@code search}. */
+    static String generate(String key, String model, String prompt, int timeoutMs, boolean search) throws IOException {
+        return generate(key, model, prompt, timeoutMs, search, false);
+    }
+
+    private static String generate(String key, String model, String prompt, int timeoutMs, boolean search, boolean json)
+            throws IOException {
         JSONObject body = new JSONObject();
         try {
             body.put("contents", new JSONArray().put(new JSONObject().put("role", "user")
                     .put("parts", new JSONArray().put(new JSONObject().put("text", prompt)))));
-            body.put("generationConfig", new JSONObject().put("temperature", 0.1)
-                    .put("responseMimeType", "application/json"));
+            JSONObject config = new JSONObject().put("temperature", json ? 0.1 : 0.4);
+            if (json) config.put("responseMimeType", "application/json");
+            body.put("generationConfig", config);
+            if (search) body.put("tools", new JSONArray().put(new JSONObject().put("google_search", new JSONObject())));
         } catch (JSONException e) {
             throw new IOException(e);
         }

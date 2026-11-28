@@ -151,30 +151,13 @@ final class VoiceActions {
     }
 
     /**
-     * The plan for a request, read by the home server's model when it is set (LocalAi), else or when it fails by Gemini
-     * when it has a key; the plain rules otherwise, or when both fail (no network, a bad key, no answer in time).
+     * The plan for a request, read by Gemini when it has a key; the plain rules otherwise, or when it fails (no network,
+     * a bad key, no answer in time).
      * Blocking: off the main thread only.
      */
     Plan planWithAi(String text) {
         Plan roon = roonCommand(text);
         if (roon != null) return roon;
-        if (LocalAi.enabled(ctx)) {
-            try {
-                SharedPreferences w = InfoWidgets.prefs(ctx);
-                boolean placed = w.contains(InfoWidgets.KEY_LAT);
-                VoiceAi.Answer answer = LocalAi.understand(LocalAi.url(ctx), text, labels, musicApp(), activeApp,
-                        w.getString(InfoWidgets.KEY_CITY, ""),
-                        placed ? w.getFloat(InfoWidgets.KEY_LAT, 0) : null,
-                        placed ? w.getFloat(InfoWidgets.KEY_LON, 0) : null,
-                        InfoWidgets.currencies(ctx));
-                android.util.Log.i("VoiceActions", "local: " + answer.action + " app=" + answer.app + " kind="
-                        + answer.kind + " query=" + answer.query);
-                Plan local = fromAnswer(answer, text);
-                if (local != null) return local;
-            } catch (IOException e) {
-                android.util.Log.w("VoiceActions", "local failed: " + e);
-            }
-        }
         if (VoiceAi.enabled(ctx)) {
             SharedPreferences p = VoiceAi.prefs(ctx);
             try {
@@ -185,6 +168,12 @@ final class VoiceActions {
                     p.edit().putString(VoiceAi.KEY_MODEL, model).apply();
                 }
                 VoiceAi.Answer answer = VoiceAi.understand(key, model, text, labels, musicApp(), activeApp);
+                if (answer != null && "answer".equals(answer.action)) {
+                    // A question: a second request answers it, with what Home knows (weather, rates, news).
+                    String city = InfoWidgets.prefs(ctx).getString(InfoWidgets.KEY_CITY, "");
+                    answer = answer.withReply(VoiceAi.reply(key, model, answer.query.isEmpty() ? text : answer.query,
+                            city, InfoWidgets.factsForAnswers(ctx)));
+                }
                 if (answer != null) {
                     android.util.Log.i("VoiceActions", "ai: " + answer.action + " app=" + answer.app + " kind="
                             + answer.kind + " query=" + answer.query);
